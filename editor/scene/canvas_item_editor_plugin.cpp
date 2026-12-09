@@ -5685,9 +5685,6 @@ void CanvasItemEditor::_fit_project_aspect() {
 		}
 
 		const PackedInt32Array offsets_before = main_hsplit->get_split_offsets();
-		if (offsets_before.size() == 0) {
-			return 0;
-		}
 
 		const int left_index = center_index - 1;
 		const int right_index = center_index;
@@ -5715,20 +5712,41 @@ void CanvasItemEditor::_fit_project_aspect() {
 			main_hsplit->set_split_offset(offsets_before[right_index] + right_move, right_index);
 		}
 
-		const int priority_index = has_left ? left_index : right_index;
-		if (priority_index >= 0 && priority_index < offsets_before.size()) {
-			main_hsplit->clamp_split_offset(priority_index);
+		int priority_index = has_left ? left_index : right_index;
+		main_hsplit->clamp_split_offset(priority_index);
+		const PackedInt32Array offsets_after = main_hsplit->get_split_offsets();
+		if (offsets_after.size() != offsets_before.size()) {
+			return 0;
+		}
+		int actual_left_move = has_left ? offsets_after[left_index] - offsets_before[left_index] : 0;
+		int actual_right_move = has_right ? offsets_after[right_index] - offsets_before[right_index] : 0;
+
+		const bool left_clamped = has_left && actual_left_move != left_move;
+		const bool right_clamped = has_right && actual_right_move != right_move;
+		if (left_clamped && right_clamped) {
+			return actual_right_move - actual_left_move;
 		}
 
-		const PackedInt32Array offsets_after = main_hsplit->get_split_offsets();
-		int actual_change = 0;
-		if (has_left && left_index < offsets_after.size()) {
-			actual_change -= offsets_after[left_index] - offsets_before[left_index];
+		int compensate_index = -1;
+		if (left_clamped && has_right) {
+			main_hsplit->set_split_offset(offsets_after[right_index] + (actual_left_move - left_move), right_index);
+			compensate_index = right_index;
+		} else if (right_clamped && has_left) {
+			main_hsplit->set_split_offset(offsets_after[left_index] + (actual_right_move - right_move), left_index);
+			compensate_index = left_index;
+		} else {
+			return actual_right_move - actual_left_move;
 		}
-		if (has_right && right_index < offsets_after.size()) {
-			actual_change += offsets_after[right_index] - offsets_before[right_index];
+
+		priority_index = compensate_index;
+		main_hsplit->clamp_split_offset(priority_index);
+		const PackedInt32Array offsets_final = main_hsplit->get_split_offsets();
+		if (offsets_final.size() != offsets_before.size()) {
+			return 0;
 		}
-		return actual_change;
+		actual_left_move = has_left ? offsets_final[left_index] - offsets_before[left_index] : 0;
+		actual_right_move = has_right ? offsets_final[right_index] - offsets_before[right_index] : 0;
+		return actual_right_move - actual_left_move;
 	};
 
 	if (!can_change_height) {
