@@ -40,11 +40,13 @@
 #include "core/string/translation_server.h"
 #include "editor/animation/animation_player_editor_plugin.h"
 #include "editor/debugger/editor_debugger_node.h"
+#include "editor/docks/editor_dock_manager.h"
 #include "editor/docks/scene_tree_dock.h"
 #include "editor/editor_main_screen.h"
 #include "editor/editor_node.h"
 #include "editor/editor_string_names.h"
 #include "editor/editor_undo_redo_manager.h"
+#include "editor/gui/editor_bottom_panel.h"
 #include "editor/gui/editor_toaster.h"
 #include "editor/gui/editor_zoom_widget.h"
 #include "editor/inspector/editor_context_menu_plugin.h"
@@ -4345,6 +4347,7 @@ void CanvasItemEditor::_update_editor_settings() {
 	unlock_button->set_button_icon(get_editor_theme_icon(SNAME("Unlock")));
 	group_button->set_button_icon(get_editor_theme_icon(SNAME("Group")));
 	ungroup_button->set_button_icon(get_editor_theme_icon(SNAME("Ungroup")));
+	fit_project_aspect_button->set_button_icon(get_editor_theme_icon(SNAME("DistractionFree")));
 	key_loc_button->set_button_icon(get_editor_theme_icon(SNAME("KeyPosition")));
 	key_rot_button->set_button_icon(get_editor_theme_icon(SNAME("KeyRotation")));
 	key_scale_button->set_button_icon(get_editor_theme_icon(SNAME("KeyScale")));
@@ -5616,6 +5619,136 @@ void CanvasItemEditor::center_at(const Point2 &p_pos) {
 	update_viewport();
 }
 
+void CanvasItemEditor::_fit_project_aspect() {
+	const int project_width = (int)GLOBAL_GET("display/window/size/viewport_width");
+	const int project_height = (int)GLOBAL_GET("display/window/size/viewport_height");
+	if (project_width <= 0 || project_height <= 0) {
+		return;
+	}
+
+	Size2i viewport_size = viewport_scrollable->get_size();
+	if (viewport_size.width <= 0 || viewport_size.height <= 0) {
+		return;
+	}
+
+	SplitContainer *center_split = EditorNode::get_center_split();
+	ERR_FAIL_NULL(center_split);
+	ERR_FAIL_COND(center_split->get_child_count() == 0);
+
+	Control *top_control = Object::cast_to<Control>(center_split->get_child(0));
+	ERR_FAIL_NULL(top_control);
+
+	const double aspect = (double)project_width / (double)project_height;
+	const int top_height = top_control->get_size().height;
+	const int chrome_height = top_height - viewport_size.height;
+
+	const bool can_change_height = center_split->get_child_count() >= 2 && !center_split->is_collapsed() && center_split->get_split_offsets().size() > 0;
+
+	auto get_center_offset = [&]() -> int {
+		const PackedInt32Array offsets = center_split->get_split_offsets();
+		return offsets.size() > 0 ? offsets[0] : 0;
+	};
+
+	auto set_preview_height = [&](int p_target_height) -> int {
+		if (!can_change_height) {
+			return viewport_size.height;
+		}
+		const int old_offset = get_center_offset();
+		center_split->set_split_offset(old_offset + p_target_height + chrome_height - top_height, 0);
+		center_split->clamp_split_offset(0);
+		const int new_offset = get_center_offset();
+		return MAX(1, top_height + new_offset - old_offset - chrome_height);
+	};
+
+	auto adjust_center_width = [&](int p_width_change) -> int {
+		SplitContainer *main_hsplit = EditorNode::get_main_hsplit();
+		Control *center_control = Object::cast_to<Control>(center_split->get_parent());
+		if (p_width_change == 0 || !main_hsplit || !center_control) {
+			return 0;
+		}
+
+		int center_index = -1;
+		int visible_before = 0;
+		for (int i = 0; i < main_hsplit->get_child_count(); i++) {
+			Control *child = Object::cast_to<Control>(main_hsplit->get_child(i));
+			if (!child || !child->is_visible()) {
+				continue;
+			}
+			if (child == center_control) {
+				center_index = visible_before;
+				break;
+			}
+			visible_before++;
+		}
+		if (center_index < 0) {
+			return 0;
+		}
+
+		const PackedInt32Array offsets_before = main_hsplit->get_split_offsets();
+		if (offsets_before.size() == 0) {
+			return 0;
+		}
+
+		const int left_index = center_index - 1;
+		const int right_index = center_index;
+		const bool has_left = left_index >= 0 && left_index < offsets_before.size();
+		const bool has_right = right_index >= 0 && right_index < offsets_before.size();
+		if (!has_left && !has_right) {
+			return 0;
+		}
+
+		int left_move = 0;
+		int right_move = 0;
+		if (has_left && has_right) {
+			left_move = -p_width_change / 2;
+			right_move = p_width_change + left_move;
+		} else if (has_left) {
+			left_move = -p_width_change;
+		} else {
+			right_move = p_width_change;
+		}
+
+		if (has_left) {
+			main_hsplit->set_split_offset(offsets_before[left_index] + left_move, left_index);
+		}
+		if (has_right) {
+			main_hsplit->set_split_offset(offsets_before[right_index] + right_move, right_index);
+		}
+
+		const int priority_index = has_left ? left_index : right_index;
+		if (priority_index >= 0 && priority_index < offsets_before.size()) {
+			main_hsplit->clamp_split_offset(priority_index);
+		}
+
+		const PackedInt32Array offsets_after = main_hsplit->get_split_offsets();
+		int actual_change = 0;
+		if (has_left && left_index < offsets_after.size()) {
+			actual_change -= offsets_after[left_index] - offsets_before[left_index];
+		}
+		if (has_right && right_index < offsets_after.size()) {
+			actual_change += offsets_after[right_index] - offsets_before[right_index];
+		}
+		return actual_change;
+	};
+
+	if (!can_change_height) {
+		const int target_width = (int)Math::round((double)viewport_size.height * aspect);
+		adjust_center_width(target_width - viewport_size.width);
+	} else {
+		const int target_height = (int)Math::round((double)viewport_size.width / aspect);
+		const int available_height = set_preview_height(target_height);
+		if (available_height < target_height) {
+			const int target_width = (int)Math::round((double)available_height * aspect);
+			int available_width = MAX(1, viewport_size.width + adjust_center_width(target_width - viewport_size.width));
+			set_preview_height((int)Math::round((double)available_width / aspect));
+		}
+	}
+
+	if (can_change_height && EditorNode::get_bottom_panel()->get_current_tab() != -1) {
+		EditorNode::get_bottom_panel()->set_bottom_panel_offset(get_center_offset());
+	}
+}
+
 CanvasItemEditor::CanvasItemEditor() {
 	snap_target[0] = SNAP_TARGET_NONE;
 	snap_target[1] = SNAP_TARGET_NONE;
@@ -6020,6 +6153,13 @@ CanvasItemEditor::CanvasItemEditor() {
 	p->add_submenu_node_item(TTRC("Preview Translation"), memnew(EditorTranslationPreviewMenu));
 
 	main_menu_hbox->add_child(memnew(VSeparator));
+
+	fit_project_aspect_button = memnew(Button);
+	fit_project_aspect_button->set_theme_type_variation(SceneStringName(FlatButton));
+	fit_project_aspect_button->set_accessibility_name(TTRC("Fit 2D Preview to Project Aspect Ratio"));
+	fit_project_aspect_button->set_tooltip_text(TTRC("Resize the 2D preview area to match the project's aspect ratio.\nThe height is adjusted first; the width is adjusted if the height is limited by a bottom dock."));
+	fit_project_aspect_button->connect(SceneStringName(pressed), callable_mp(this, &CanvasItemEditor::_fit_project_aspect));
+	main_menu_hbox->add_child(fit_project_aspect_button);
 
 	// Contextual toolbars.
 	context_toolbar_panel = memnew(PanelContainer);

@@ -361,6 +361,8 @@ private:
 	Button *group_button = nullptr;
 	Button *ungroup_button = nullptr;
 
+	Button *fit_project_aspect_button = nullptr;
+
 	MenuButton *view_menu = nullptr;
 	PopupMenu *grid_menu = nullptr;
 	PopupMenu *theme_menu = nullptr;
@@ -443,6 +445,7 @@ private:
 	void _adjust_new_node_position(Node *p_node);
 	void _reset_create_position();
 	void _update_editor_settings();
+	void _fit_project_aspect();
 	void _prepare_grid_menu();
 	void _on_grid_menu_id_pressed(int p_id);
 	void _reset_transform(TransformType p_type);
